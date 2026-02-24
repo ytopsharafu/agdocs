@@ -23,6 +23,7 @@ fixtures = [
                     "Sales Order-workflow_state",
                     "Sales Invoice-custom_service_request",
                     "Customer-custom_emp_dep_id",
+                    "Customer-custom_service_charge_slab",
                     "Sales Order-custom_employee",
                     "Sales Order-custom_employee_type",
                     "Sales Order-custom_dep_no",

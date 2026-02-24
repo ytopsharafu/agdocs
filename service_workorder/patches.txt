@@ -14,3 +14,4 @@ service_workorder.patches.v1.backfill_service_request_totals
 service_workorder.patches.v1.remove_main_emp_filter_client_script
 service_workorder.patches.v1.sync_service_workorder_fixtures
 service_workorder.patches.v1.update_service_request_series
+service_workorder.patches.v1.migrate_customer_service_charge_to_customer
