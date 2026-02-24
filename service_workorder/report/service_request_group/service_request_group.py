@@ -1,5 +1,5 @@
 import frappe
-from frappe.utils import cint
+from frappe.utils import cint, getdate
 
 OPTIONAL_COLUMNS = {
     "payment_type": {
@@ -80,14 +80,46 @@ def execute(filters=None):
             return [v.strip() for v in value.split(",") if v.strip()]
         return [value]
 
-    # Date Range Filters
-    if filters.get("from_date"):
-        conditions.append("sr.date >= %(from_date)s")
-        values["from_date"] = filters.from_date
+    def is_truthy(value):
+        if value is None:
+            return False
+        if isinstance(value, str):
+            return value.strip().lower() in {"1", "true", "yes", "on"}
+        return bool(value)
 
-    if filters.get("to_date"):
-        conditions.append("sr.date <= %(to_date)s")
-        values["to_date"] = filters.to_date
+    def coerce_date(value):
+        if not value:
+            return None
+        try:
+            return getdate(value)
+        except Exception:
+            return value
+
+    # Date Range Filters (Service Request or Item Date based on toggle)
+    explicit_item_from = filters.get("item_from_date")
+    explicit_item_to = filters.get("item_to_date")
+    use_item_date = bool(explicit_item_from or explicit_item_to) or is_truthy(filters.get("use_item_date"))
+
+    if use_item_date:
+        item_from = coerce_date(explicit_item_from) or coerce_date(filters.get("from_date"))
+        if item_from:
+            conditions.append("sri.item_date >= %(item_from_date)s")
+            values["item_from_date"] = item_from
+
+        item_to = coerce_date(explicit_item_to) or coerce_date(filters.get("to_date"))
+        if item_to:
+            conditions.append("sri.item_date <= %(item_to_date)s")
+            values["item_to_date"] = item_to
+    else:
+        from_date = coerce_date(filters.get("from_date"))
+        if from_date:
+            conditions.append("sr.date >= %(from_date)s")
+            values["from_date"] = from_date
+
+        to_date = coerce_date(filters.get("to_date"))
+        if to_date:
+            conditions.append("sr.date <= %(to_date)s")
+            values["to_date"] = to_date
 
     if filters.get("service_request_id"):
         conditions.append("sri.parent = %(service_request_id)s")

@@ -22,7 +22,10 @@
   "cc_mobiles",
   "consolidate_admin_email",
   "sms_signature",
-  "column_break_zacd"
+  "column_break_zacd",
+  "ledger_section",
+  "government_charge_account",
+  "service_charge_income_account"
  ],
  "fields": [
   {
@@ -134,6 +137,27 @@
    "fieldname": "test_sms",
    "fieldtype": "Button",
    "label": "Test SMS"
+  },
+  {
+   "collapsible": 1,
+   "description": "Define the default accounts to track government pass-through charges and service revenue.",
+   "fieldname": "ledger_section",
+   "fieldtype": "Section Break",
+   "label": "Ledger Mapping"
+  },
+  {
+   "description": "Asset/expense account used when you pre-pay government charges to be recovered from the customer.",
+   "fieldname": "government_charge_account",
+   "fieldtype": "Link",
+   "label": "Government Charge Account",
+   "options": "Account"
+  },
+  {
+   "description": "Income account that should receive the service fee portion collected from the customer.",
+   "fieldname": "service_charge_income_account",
+   "fieldtype": "Link",
+   "label": "Service Charge Income Account",
+   "options": "Account"
   }
  ],
  "grid_page_length": 50,
@@ -143,7 +167,7 @@
  "modified": "2025-12-10 11:56:33.214227",
  "modified_by": "Administrator",
  "module": "Ag Docs",
- "name": "Document Alert Settings",
+ "name": "Docupoint Settings",
  "owner": "Administrator",
  "permissions": [
   {

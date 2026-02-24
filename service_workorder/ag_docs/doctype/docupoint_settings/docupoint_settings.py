@@ -8,12 +8,12 @@ from frappe.model.document import Document
 from frappe.utils import cint
 
 
-class DocumentAlertSettings(Document):
+class DocupointSettings(Document):
 	def validate(self):
 		self.validate_uid_lengths()
 
 	def validate_uid_lengths(self):
-		min_length = cint(self.uid_min_length) or 7
+		min_length = cint(self.uid_min_length) or 5
 		max_length = cint(self.uid_max_length) or 15
 
 		if min_length < 1:

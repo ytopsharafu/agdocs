@@ -13,12 +13,88 @@ fixtures = [
             ["module", "=", "Ag Docs"]
         ]
     },
-    "Custom Field",
-    {"doctype": "Number Card"},
+    {
+        "doctype": "Custom Field",
+        "filters": [
+            [
+                "name",
+                "in",
+                [
+                    "Sales Order-workflow_state",
+                    "Sales Invoice-custom_service_request",
+                    "Customer-custom_emp_dep_id",
+                    "Sales Order-custom_employee",
+                    "Sales Order-custom_employee_type",
+                    "Sales Order-custom_dep_no",
+                    "Sales Order-custom_uid_no",
+                    "Sales Order-custom_eid_no",
+                    "Sales Order-custom_service_request",
+                    "Sales Order-custom_service_charge_slab",
+                    "Sales Order-custom_total_with_service_charge",
+                    "Sales Order-custom_job",
+                    "Sales Order Item-custom_service_charge",
+                    "Sales Order Item-custom_total_with_service_charge",
+                    "Sales Invoice-custom_employee",
+                    "Sales Invoice-custom_employee_type",
+                    "Sales Invoice-custom_dep_no",
+                    "Sales Invoice-custom_uid_no",
+                    "Sales Invoice-custom_service_charge_slab",
+                    "Sales Invoice-custom_total_with_service_charge",
+                    "Sales Invoice Item-custom_service_charge",
+                    "Sales Invoice Item-custom_total_with_service_charge",
+                    "Purchase Invoice-custom_total_with_service_charge",
+                    "Purchase Invoice Item-custom_service_charge",
+                    "Purchase Invoice Item-custom_total_with_service_charge",
+                    "Service Request Item-paid_status",
+                    "Service Request Item-paid_amount",
+                    "Service Request Item-payment_reference",
+                ],
+            ]
+        ],
+    },
+    {
+        "doctype": "Number Card",
+        "filters": [
+            [
+                "name",
+                "in",
+                [
+                    "Pending Requests",
+                    "Service Request Drafts",
+                    "Completed Requests",
+                    "Total Request",
+                ],
+            ]
+        ],
+    },
     {
         "doctype": "Property Setter",
         "filters": [
-            ["name", "in", ["Sales Order Item-delivery_date-reqd"]]
+            [
+                "name",
+                "in",
+                [
+                    "Sales Order Item-delivery_date-reqd",
+                    "Sales Order-custom_total_with_service_charge-read_only",
+                    "Sales Invoice-custom_total_with_service_charge-read_only",
+                    "Purchase Invoice-custom_total_with_service_charge-read_only",
+                    "Sales Order Item-custom_total_with_service_charge-read_only",
+                    "Sales Invoice Item-custom_total_with_service_charge-read_only",
+                    "Purchase Invoice Item-custom_total_with_service_charge-read_only",
+                    "Service Request-work_details-allow_on_submit",
+                    "Service Request Item-item_code-allow_on_submit",
+                    "Service Request Item-item_name-allow_on_submit",
+                    "Service Request Item-qty-allow_on_submit",
+                    "Service Request Item-item_date-allow_on_submit",
+                    "Service Request Item-gov_charge-allow_on_submit",
+                    "Service Request Item-service_charge-allow_on_submit",
+                    "Service Request Item-status-allow_on_submit",
+                    "Service Request Item-payment_type-allow_on_submit",
+                    "Service Request Item-item_group-allow_on_submit",
+                    "Service Request Item-remarks-allow_on_submit",
+                    "Service Request-naming_series-options",
+                ],
+            ]
         ]
     }
 ]
@@ -26,6 +102,7 @@ fixtures = [
 doctype_js = {
     "Sales Order": "public/js/sales_uid_hint.js",
     "Sales Invoice": "public/js/sales_uid_hint.js",
+    "Service Request": "ag_docs/doctype/service_request/service_request.js",
 }
 
 
@@ -36,12 +113,22 @@ doc_events = {
         "before_trash": "service_workorder.api.hook_validate_sr_cancel_or_delete",
     },
     "Sales Order": {
-        "before_validate": "service_workorder.api.ensure_sales_order_delivery_date",
+        "before_validate": [
+            "service_workorder.api.ensure_sales_order_delivery_date",
+            "service_workorder.api.sync_service_document_totals",
+        ],
         "on_trash": "service_workorder.api.clear_sr_links",
         "on_cancel": "service_workorder.api.clear_sr_links",
         "on_update_after_submit": "service_workorder.api.update_amended_link",
     },
     "Sales Invoice": {
+        "before_validate": "service_workorder.api.sync_service_document_totals",
+        "on_trash": "service_workorder.api.clear_sr_links",
+        "on_cancel": "service_workorder.api.clear_sr_links",
+        "on_update_after_submit": "service_workorder.api.update_amended_link",
+    },
+    "Purchase Invoice": {
+        "before_validate": "service_workorder.api.sync_service_document_totals",
         "on_trash": "service_workorder.api.clear_sr_links",
         "on_cancel": "service_workorder.api.clear_sr_links",
         "on_update_after_submit": "service_workorder.api.update_amended_link",

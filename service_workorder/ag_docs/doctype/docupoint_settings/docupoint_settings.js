@@ -1,7 +1,7 @@
 // Copyright (c) 2025, Mohamed Sharafudheen and contributors
 // For license information, please see license.txt
 
-frappe.ui.form.on("Document Alert Settings", {
+frappe.ui.form.on("Docupoint Settings", {
 	test_email(frm) {
 		frm.call({
 			method: "service_workorder.service_workorder.document_expiry.send_test_email",

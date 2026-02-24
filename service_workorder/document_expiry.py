@@ -25,7 +25,7 @@ except Exception:  # pragma: no cover - fallback for unexpected import issues
 @frappe.whitelist()
 def send_test_email():
     """Send a quick test email using the admin/CC recipients."""
-    settings = frappe.get_single("Document Alert Settings")
+    settings = frappe.get_single("Docupoint Settings")
     recipients = _get_admin_emails(settings)
 
     if not recipients:
@@ -44,7 +44,7 @@ def send_test_email():
 @frappe.whitelist()
 def send_test_sms():
     """Send a quick test SMS using the admin/CC mobile numbers."""
-    settings = frappe.get_single("Document Alert Settings")
+    settings = frappe.get_single("Docupoint Settings")
     sms_error = _get_sms_configuration_error()
     if sms_error:
         frappe.throw(sms_error)
@@ -68,7 +68,7 @@ def send_expiry_notifications():
     log_context = _init_alert_log_context()
 
     try:
-        settings = frappe.get_single("Document Alert Settings")
+        settings = frappe.get_single("Docupoint Settings")
         if not settings.enable_email and not settings.enable_sms:
             frappe.logger().info("Document alerts skipped: both email and SMS are disabled.")
             log_context["status"] = "Skipped"
@@ -185,7 +185,7 @@ def send_expiry_notifications():
                         log_context,
                         "Email",
                         admin_recipients,
-                        {"title": "Admin Summary", "parent": "Document Alert Settings"},
+                        {"title": "Admin Summary", "parent": "Docupoint Settings"},
                         "Sent",
                     )
             except Exception as exc:
@@ -811,7 +811,7 @@ def _create_alert_log(context):
 
 def _maybe_email_alert_log(log_doc):
     try:
-        settings = frappe.get_cached_doc("Document Alert Settings")
+        settings = frappe.get_cached_doc("Docupoint Settings")
     except frappe.DoesNotExistError:
         return
 

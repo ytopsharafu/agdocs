@@ -19,6 +19,22 @@
       "fieldtype": "Date"
     },
     {
+      "fieldname": "use_item_date",
+      "label": "Use Item Date",
+      "fieldtype": "Check",
+      "default": 0
+    },
+    {
+      "fieldname": "item_from_date",
+      "label": "Item From Date",
+      "fieldtype": "Date"
+    },
+    {
+      "fieldname": "item_to_date",
+      "label": "Item To Date",
+      "fieldtype": "Date"
+    },
+    {
       "fieldname": "service_request_id",
       "label": "Service Request",
       "fieldtype": "Link",

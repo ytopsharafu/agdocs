@@ -36,12 +36,20 @@
   "column_break_lwpb",
   "taxes_and_charges",
   "taxes",
+  "section_break_ypqo",
+  "column_break_tang",
+  "column_break_jxkk",
+  "total_with_service_charge",
+  "grand_total_with_service_charge",
   "price_list_and_slab",
   "price_list",
   "column_break_brme",
   "service_charge_slab",
   "billing_status",
   "connections_tab",
+  "government_payments_tab",
+  "government_payment_section",
+  "government_payments",
   "amended_from"
  ],
  "fields": [
@@ -54,7 +62,7 @@
    "fieldname": "naming_series",
    "fieldtype": "Select",
    "label": "Series",
-   "options": "SRV-ORD-YYYY-",
+   "options": "SRV-ORD-.YYYY.-",
    "reqd": 1
   },
   {
@@ -102,8 +110,38 @@
    "show_dashboard": 1
   },
   {
+   "fieldname": "government_payments_tab",
+   "fieldtype": "Tab Break",
+   "label": "Government Payments"
+  },
+  {
+   "fieldname": "government_payment_section",
+   "fieldtype": "Section Break",
+   "label": "Government Payments"
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "government_payments",
+   "fieldtype": "Table",
+   "label": "Payment Entries",
+   "options": "Service Request Government Payment",
+   "read_only": 1
+  },
+  {
    "fieldname": "column_break_brme",
    "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "total_with_service_charge",
+   "fieldtype": "Currency",
+   "label": "Total With Service Charge",
+   "read_only": 1
+  },
+  {
+   "fieldname": "grand_total_with_service_charge",
+   "fieldtype": "Currency",
+   "label": "Grand Total",
+   "read_only": 1
   },
   {
    "fieldname": "price_list",
@@ -168,10 +206,10 @@
   {
    "fieldname": "billing_status",
    "fieldtype": "Data",
-   "label": "Billing Status",
-   "read_only": 1,
    "in_list_view": 1,
-   "print_hide": 1
+   "label": "Billing Status",
+   "print_hide": 1,
+   "read_only": 1
   },
   {
    "fieldname": "employee_type",
@@ -273,6 +311,18 @@
    "label": "Status Summary",
    "print_hide": 1,
    "read_only": 1
+  },
+  {
+   "fieldname": "section_break_ypqo",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "column_break_tang",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "column_break_jxkk",
+   "fieldtype": "Column Break"
   }
  ],
  "grid_page_length": 50,
@@ -290,7 +340,7 @@
    "link_fieldname": "custom_service_request"
   }
  ],
- "modified": "2025-11-29 15:25:09.687093",
+ "modified": "2025-12-31 12:21:54.771234",
  "modified_by": "Administrator",
  "module": "Ag Docs",
  "name": "Service Request",
@@ -325,7 +375,6 @@
   },
   {
    "create": 1,
-   "delete": 1,
    "email": 1,
    "export": 1,
    "print": 1,
@@ -333,7 +382,6 @@
    "report": 1,
    "role": "Employee",
    "share": 1,
-   "submit": 1,
    "write": 1
   }
  ],

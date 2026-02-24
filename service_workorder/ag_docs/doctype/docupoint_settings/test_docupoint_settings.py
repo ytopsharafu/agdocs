@@ -5,5 +5,5 @@
 from frappe.tests.utils import FrappeTestCase
 
 
-class TestDocumentAlertSettings(FrappeTestCase):
+class TestDocupointSettings(FrappeTestCase):
 	pass

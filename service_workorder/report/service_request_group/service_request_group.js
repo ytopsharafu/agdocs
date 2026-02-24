@@ -39,6 +39,19 @@ const SERVICE_REQUEST_DUPLICATE_FIELDS = [
     "owner"
 ];
 
+const toggleItemDateFilters = (report) => {
+    if (!report || !report.page) {
+        return;
+    }
+    const useItemDate = !!frappe.query_report.get_filter_value("use_item_date");
+    ["item_from_date", "item_to_date"].forEach((fieldname) => {
+        const control = report.page.fields_dict[fieldname];
+        if (control && control.$wrapper) {
+            control.$wrapper.toggle(useItemDate);
+        }
+    });
+};
+
 frappe.query_reports["Service Request Group"] = {
     "filters": [
          {
@@ -49,6 +62,26 @@ frappe.query_reports["Service Request Group"] = {
         {
             "fieldname": "to_date",
             "label": "To Date",
+            "fieldtype": "Date"
+        },
+        {
+            "fieldname": "use_item_date",
+            "label": "Use Item Date",
+            "fieldtype": "Check",
+            "default": 0,
+            "on_change": function(report) {
+                toggleItemDateFilters(report);
+                report.refresh();
+            }
+        },
+        {
+            "fieldname": "item_from_date",
+            "label": "Item From Date",
+            "fieldtype": "Date"
+        },
+        {
+            "fieldname": "item_to_date",
+            "label": "Item To Date",
             "fieldtype": "Date"
         },
         {
@@ -227,10 +260,14 @@ frappe.query_reports["Service Request Group"] = {
             sort_order: "DESC",
             from_date: "",
             to_date: "",
+            use_item_date: 0,
+            item_from_date: "",
+            item_to_date: "",
             limit_page: "500",
             page: 1,
             page_len: 20
         });
+        toggleItemDateFilters(report);
         frappe.query_report.refresh();
     });
 
@@ -254,6 +291,9 @@ frappe.query_reports["Service Request Group"] = {
     const filterWidths = {
         from_date: 150,
         to_date: 150,
+        item_from_date: 150,
+        item_to_date: 150,
+        use_item_date: 140,
         status: 200,
         service_request_id: 250,
         customer: 350,
@@ -280,6 +320,7 @@ frappe.query_reports["Service Request Group"] = {
     };
 
     applyFilterWidths();
+    toggleItemDateFilters(report);
 
     if (!document.getElementById("service-request-group-style")) {
         const style = document.createElement("style");

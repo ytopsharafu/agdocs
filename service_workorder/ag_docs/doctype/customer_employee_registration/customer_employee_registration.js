@@ -86,6 +86,14 @@ frappe.ui.form.on("Customer Employee Registration", {
 		if (!valid) {
 			frappe.validated = false;
 		}
+
+		const firstNameValid = validate_name_field(frm, "first_name", { focus: !valid });
+		const lastNameValid = validate_name_field(frm, "last_name", {
+			focus: !valid && firstNameValid,
+		});
+		if (!firstNameValid || !lastNameValid) {
+			frappe.validated = false;
+		}
 	},
 
 	first_name(frm) {
@@ -98,6 +106,10 @@ frappe.ui.form.on("Customer Employee Registration", {
 
 	async document_details_add(frm, cdt, cdn) {
 		await set_alert_days_from_master(frm, cdt, cdn);
+	},
+
+	after_save(frm) {
+		handle_post_save_choice(frm);
 	},
 });
 
@@ -116,6 +128,7 @@ frappe.ui.form.on("Document Detail", {
 
 const UID_LIMIT_DEFAULTS = { min: 5, max: 15 };
 const UID_INLINE_CLASS = "uid-inline-warning";
+const NAME_INLINE_CLASS = "name-inline-warning";
 
 function get_active_uid_limits(frm) {
 	return (frm && frm.__uid_limits) || UID_LIMIT_DEFAULTS;
@@ -179,6 +192,20 @@ function set_uid_inline_message(frm, message) {
 
 function focus_uid_field(frm) {
 	const field = frm.fields_dict?.uid_no;
+	if (!field || !field.$wrapper) {
+		return;
+	}
+	const wrapper = field.$wrapper.get(0);
+	if (wrapper && wrapper.scrollIntoView) {
+		wrapper.scrollIntoView({ behavior: "smooth", block: "center" });
+	}
+	if (field.$input && field.$input.length) {
+		field.$input.focus();
+	}
+}
+
+function focus_name_field(frm, fieldname) {
+	const field = frm.fields_dict?.[fieldname];
 	if (!field || !field.$wrapper) {
 		return;
 	}
@@ -297,6 +324,21 @@ function setup_save_confirmation(frm) {
 	frm.__save_interceptor_attached = true;
 }
 
+function handle_post_save_choice(frm) {
+	const choice = frm.__post_save_choice;
+	if (!choice) {
+		return;
+	}
+
+	if (choice === "new") {
+		frm.__post_save_choice = null;
+		frappe.new_doc(frm.doctype);
+		return;
+	}
+
+	frm.__post_save_choice = null;
+}
+
 function validate_uid_input(frm, options = {}) {
 	const value = (frm.doc.uid_no || "").trim();
 	const allowBlank = Boolean(options.allow_blank);
@@ -362,19 +404,50 @@ function is_sequential_digits(value) {
 	return asc || desc;
 }
 
-function validate_name_field(frm, fieldname) {
+function validate_name_field(frm, fieldname, options = {}) {
 	const raw = (frm.doc[fieldname] || "").trim();
-	if (!raw) return;
+	const { focus = false } = options;
+	if (!raw) {
+		set_name_inline_message(frm, fieldname, "");
+		return true;
+	}
 
 	const error = get_name_error(raw);
 	if (error) {
-		frappe.msgprint({
-			title: __("Invalid Name"),
-			indicator: "red",
-			message: error,
-		});
-		frm.set_value(fieldname, "");
+		set_name_inline_message(frm, fieldname, error);
+		if (focus) {
+			focus_name_field(frm, fieldname);
+		}
+		return false;
 	}
+
+	set_name_inline_message(frm, fieldname, "");
+	return true;
+}
+
+function set_name_inline_message(frm, fieldname, message) {
+	const field = frm.fields_dict?.[fieldname];
+	if (!field || !field.$wrapper) {
+		return;
+	}
+
+	let note = field.$wrapper.find(`.${NAME_INLINE_CLASS}`);
+	if (!message) {
+		note.remove();
+		return;
+	}
+
+	if (!note.length) {
+		note = $("<div></div>").addClass(NAME_INLINE_CLASS);
+		note.css({
+			"font-size": "12px",
+			"margin-top": "4px",
+			color: "#c0341d",
+		});
+		field.$wrapper.append(note);
+	}
+
+	note.text(message);
 }
 
 function get_name_error(value) {

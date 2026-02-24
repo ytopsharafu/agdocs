@@ -68,7 +68,6 @@
    "label": "Status",
    "options": "Pending\nWaiting For Payment\nCompleted",
    "print_hide": 1,
-   "read_only_depends_on": "\n",
    "reqd": 1
   },
   {
