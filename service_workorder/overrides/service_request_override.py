@@ -11,6 +11,7 @@ TARGET_SITE = "demo.ag-erp.cloud"
 class ServiceRequestOverride(Document):
     PAID_STATUS_PAID = "Paid"
     PAID_STATUS_UNPAID = "Unpaid"
+    PAID_STATUS_NO_PAYMENT = "No Payment"
     ROW_LOCKED_FIELDS_FOR_PAID = ("item_code", "qty", "gov_charge", "service_charge")
     ROW_DETAIL_FIELDS = (
         "item_code",
@@ -26,6 +27,7 @@ class ServiceRequestOverride(Document):
     )
 
     def validate(self):
+        self._set_default_service_charge_slab()
         if self._is_target_site():
             self._ensure_row_ids()
             self._sync_row_payment_state()
@@ -34,14 +36,17 @@ class ServiceRequestOverride(Document):
         self._sync_totals()
         self._ensure_payment_type_on_completed_rows()
         self._update_billing_status_field()
+        self._update_payment_status_field()
 
     def on_submit(self):
         self._sync_totals()
         self._update_billing_status_field()
+        self._update_payment_status_field()
 
     def on_update_after_submit(self):
         self._sync_totals()
         self._update_billing_status_field()
+        self._update_payment_status_field()
 
     def get_indicator(self):
         # Cancelled → always gray
@@ -56,6 +61,26 @@ class ServiceRequestOverride(Document):
     # -----------------------
     def _is_target_site(self):
         return (frappe.local.site or "").strip().lower() == TARGET_SITE
+
+    def _set_default_service_charge_slab(self):
+        if self.service_charge_slab:
+            return
+        if not self.customer:
+            return
+
+        slab = ""
+        try:
+            resolver = frappe.get_attr("service_workorder.api.get_effective_service_charge_slab")
+            slab = resolver(customer=self.customer, company=self.company)
+        except Exception:
+            # Backward-compatible fallback for environments where API symbol is missing.
+            if frappe.db.has_column("Customer", "custom_service_charge_slab"):
+                slab = frappe.db.get_value(
+                    "Customer", self.customer, "custom_service_charge_slab"
+                ) or ""
+
+        if slab:
+            self.service_charge_slab = slab
 
     def _ensure_row_ids(self):
         next_row_id = 0
@@ -80,6 +105,16 @@ class ServiceRequestOverride(Document):
 
     def _sync_row_payment_state(self):
         for row in self.work_details or []:
+            item_status = (row.status or "").strip().lower()
+            mode = (row.payment_type or "").strip()
+            amount = (flt(row.gov_charge) or 0) * (flt(row.qty) or 0)
+
+            if item_status == "completed" and mode and amount <= 0:
+                row.paid_status = self.PAID_STATUS_NO_PAYMENT
+                row.paid_amount = 0
+                row.payment_reference = ""
+                continue
+
             if self._is_paid_row(row):
                 row.paid_status = self.PAID_STATUS_PAID
             elif not row.paid_status:
@@ -199,6 +234,34 @@ class ServiceRequestOverride(Document):
         status = self._derive_billing_status()
         if status != self.get("billing_status"):
             self.billing_status = status
+
+    def _update_payment_status_field(self):
+        status = self._derive_payment_status()
+        if status != self.get("payment_status"):
+            self.payment_status = status
+
+    def _derive_payment_status(self):
+        payable_rows = []
+        paid_rows = 0
+
+        for row in self.work_details or []:
+            item_status = (row.status or "").strip().lower()
+            mode = (row.payment_type or "").strip()
+            amount = (flt(row.gov_charge) or 0) * (flt(row.qty) or 0)
+            if item_status != "completed" or not mode or amount <= 0:
+                continue
+
+            payable_rows.append(row)
+            if self._is_paid_row(row):
+                paid_rows += 1
+
+        if not payable_rows:
+            return "No Payment"
+        if paid_rows == 0:
+            return "Unpaid"
+        if paid_rows == len(payable_rows):
+            return "Paid"
+        return "Partially Paid"
 
     def _derive_billing_status(self):
         if self.sales_invoice_ref:

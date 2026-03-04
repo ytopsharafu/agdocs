@@ -152,7 +152,7 @@
   "name": "Service Request Item-paid_status",
   "no_copy": 0,
   "non_negative": 0,
-  "options": "Unpaid\nPaid",
+  "options": "Unpaid\nPaid\nNo Payment",
   "permlevel": 0,
   "placeholder": null,
   "precision": "",

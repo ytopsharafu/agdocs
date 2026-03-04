@@ -54,6 +54,9 @@ fixtures = [
         ],
     },
     {
+        "doctype": "Custom HTML Block",
+    },
+    {
         "doctype": "Number Card",
         "filters": [
             [
@@ -101,13 +104,21 @@ fixtures = [
 ]
 
 doctype_js = {
+    "Journal Entry": "public/js/journal_entry_sr_unlink_warning.js",
     "Sales Order": "public/js/sales_uid_hint.js",
     "Sales Invoice": "public/js/sales_uid_hint.js",
     "Service Request": "ag_docs/doctype/service_request/service_request.js",
 }
 
+doctype_list_js = {
+    "Service Request": "public/js/service_request_list.js",
+}
+
 
 doc_events = {
+    "Journal Entry": {
+        "before_cancel": "service_workorder.api.hook_unlink_sr_on_journal_entry_cancel",
+    },
     "Service Request": {
         # Use HOOK FUNCTION (NOT the whitelisted API)
         "before_cancel": "service_workorder.api.hook_validate_sr_cancel_or_delete",
@@ -151,6 +162,10 @@ override_doctype_class = {
 
 app_include_css = [
     "/assets/service_workorder/css/icomoon/style.css"
+]
+
+app_include_js = [
+    "/assets/service_workorder/js/route_aliases.js"
 ]
 
 scheduler_events = {

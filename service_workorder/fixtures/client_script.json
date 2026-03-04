@@ -2,6 +2,17 @@
  {
   "docstatus": 0,
   "doctype": "Client Script",
+  "dt": "Journal Entry",
+  "enabled": 1,
+  "modified": "2026-03-03 15:45:04.656827",
+  "module": "Ag Docs",
+  "name": "JE Cancel SR Unlink Warning",
+  "script": "frappe.ui.form.on(\"Journal Entry\", {\n    before_cancel(frm) {\n        if (frm.__sr_unlink_confirmed) {\n            return;\n        }\n\n        frappe.validated = false;\n\n        frappe.call({\n            method: \"service_workorder.api.get_service_requests_linked_to_journal\",\n            args: { journal_entry: frm.doc.name },\n        }).then((r) => {\n            const data = r.message || {};\n            const serviceRequests = data.service_requests || [];\n\n            const proceed = () => {\n                frm.__sr_unlink_confirmed = true;\n                frm.save(\"Cancel\");\n            };\n\n            if (!serviceRequests.length) {\n                proceed();\n                return;\n            }\n\n            const list = serviceRequests\n                .map((sr) => `<li>${frappe.utils.escape_html(sr)}</li>`)\n                .join(\"\");\n            const message = __(\n                \"Canceling Journal Entry <b>{0}</b> will unlink government payment from these Service Request(s):<br><ul>{1}</ul><br>Do you want to continue?\",\n                [frappe.utils.escape_html(frm.doc.name), list]\n            );\n\n            frappe.confirm(message, proceed);\n        });\n    },\n});",
+  "view": "Form"
+ },
+ {
+  "docstatus": 0,
+  "doctype": "Client Script",
   "dt": "Customer Document Registration",
   "enabled": 0,
   "modified": "2025-12-10 15:35:02.951779",

@@ -46,6 +46,7 @@
   "column_break_brme",
   "service_charge_slab",
   "billing_status",
+  "payment_status",
   "connections_tab",
   "government_payments_tab",
   "government_payment_section",
@@ -208,6 +209,14 @@
    "fieldtype": "Data",
    "in_list_view": 1,
    "label": "Billing Status",
+   "print_hide": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "payment_status",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Payment Status",
    "print_hide": 1,
    "read_only": 1
   },

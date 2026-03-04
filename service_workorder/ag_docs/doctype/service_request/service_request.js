@@ -5,19 +5,28 @@ frappe.ui.form.on("Service Request", {
 	async onload(frm) {
 		initialize_customer_tracker(frm);
 		await ensure_customer_defaults_from_employee(frm);
+		await sync_effective_service_charge_slab(frm);
 		await update_uid_hint_for_service_request(frm);
 		update_total_with_service_charge(frm);
 	},
 	async refresh(frm) {
 		initialize_customer_tracker(frm);
 		await ensure_customer_defaults_from_employee(frm);
+		await sync_effective_service_charge_slab(frm);
 		await update_uid_hint_for_service_request(frm);
 		enforce_linked_work_details_lock(frm);
 		update_total_with_service_charge(frm);
 		setup_government_payment_button(frm);
 	},
+	async customer(frm) {
+		await sync_effective_service_charge_slab(frm, { force: true });
+	},
+	async company(frm) {
+		await sync_effective_service_charge_slab(frm, { force: true });
+	},
 	async dep_emp_name(frm) {
 		await ensure_customer_defaults_from_employee(frm, { force: true });
+		await sync_effective_service_charge_slab(frm);
 		await update_uid_hint_for_service_request(frm);
 	},
 	work_details_add(frm, cdt, cdn) {
@@ -46,6 +55,61 @@ frappe.ui.form.on("Service Request", {
 		update_total_with_service_charge(frm);
 	},
 });
+
+async function sync_effective_service_charge_slab(frm, opts = {}) {
+	if (!frm.doc.customer) {
+		return;
+	}
+	if (!opts.force && frm.doc.service_charge_slab) {
+		return;
+	}
+
+	try {
+		let slab = "";
+
+		try {
+			const customerRes = await frappe.db.get_value(
+				"Customer",
+				frm.doc.customer,
+				"custom_service_charge_slab"
+			);
+			slab = customerRes?.message?.custom_service_charge_slab || "";
+		} catch (e) {
+			// ignore missing custom field / query errors, continue to default slab fallback
+		}
+
+		if (!slab) {
+			const companyRes = await frappe.db.get_list("Service Charge Slab", {
+				filters: {
+					enabled: 1,
+					is_default: 1,
+					company: frm.doc.company || "",
+				},
+				fields: ["name"],
+				limit: 1,
+			});
+			slab = companyRes?.[0]?.name || "";
+		}
+
+		if (!slab) {
+			const anyRes = await frappe.db.get_list("Service Charge Slab", {
+				filters: {
+					enabled: 1,
+					is_default: 1,
+				},
+				fields: ["name"],
+				limit: 1,
+			});
+			slab = anyRes?.[0]?.name || "";
+		}
+
+		if (slab && frm.doc.service_charge_slab !== slab) {
+			await frm.set_value("service_charge_slab", slab);
+		}
+	} catch (err) {
+		console.warn("Failed to fetch effective service charge slab", err);
+	}
+}
 
 frappe.ui.form.on("Service Request Item", {
 	qty(frm) {

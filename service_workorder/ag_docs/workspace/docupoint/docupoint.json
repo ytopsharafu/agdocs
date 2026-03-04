@@ -1,8 +1,13 @@
 {
  "charts": [],
- "content": "[{\"id\":\"_C7CZ_d5-G\",\"type\":\"header\",\"data\":{\"text\":\"<span class=\\\"h4\\\">DocuPoint</span>\",\"col\":12}},{\"id\":\"KM8OJTFgqI\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Total Request\",\"col\":3}},{\"id\":\"Z86N9XmAu3\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Pending Requests\",\"col\":3}},{\"id\":\"kZLBVL414T\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Completed Requests\",\"col\":3}},{\"id\":\"534xwM1Trw\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Service Request Drafts\",\"col\":3}},{\"id\":\"bsN9duMFuP\",\"type\":\"spacer\",\"data\":{\"col\":12}},{\"id\":\"netwMeuAfr\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Service Request\",\"col\":3}},{\"id\":\"L4MvCX-X3Z\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Employee Registration\",\"col\":3}},{\"id\":\"aJXujXvHLL\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Customer\",\"col\":3}},{\"id\":\"qOrNaEo5IQ\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Customer Document Registration\",\"col\":3}},{\"id\":\"WtjKCSUByd\",\"type\":\"spacer\",\"data\":{\"col\":12}},{\"id\":\"BfnoS7SdCg\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Document Type Master\",\"col\":3}},{\"id\":\"fJKHlDU6-A\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Docupoint Settings\",\"col\":3}},{\"id\":\"1tF_ed9Vzf\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Document Alert Log\",\"col\":3}}]",
+ "content": "[\n {\n  \"data\": {\n   \"col\": 12,\n   \"text\": \"<span class=\\\"h4\\\">DocuPoint</span>\"\n  },\n  \"id\": \"_C7CZ_d5-G\",\n  \"type\": \"header\"\n },\n {\n  \"data\": {\n   \"col\": 3,\n   \"number_card_name\": \"Total Request\"\n  },\n  \"id\": \"KM8OJTFgqI\",\n  \"type\": \"number_card\"\n },\n {\n  \"data\": {\n   \"col\": 3,\n   \"number_card_name\": \"Pending Requests\"\n  },\n  \"id\": \"Z86N9XmAu3\",\n  \"type\": \"number_card\"\n },\n {\n  \"data\": {\n   \"col\": 3,\n   \"number_card_name\": \"Completed Requests\"\n  },\n  \"id\": \"kZLBVL414T\",\n  \"type\": \"number_card\"\n },\n {\n  \"data\": {\n   \"col\": 3,\n   \"number_card_name\": \"Service Request In Draft\"\n  },\n  \"id\": \"534xwM1Trw\",\n  \"type\": \"number_card\"\n },\n {\n  \"data\": {\n   \"col\": 12\n  },\n  \"id\": \"bsN9duMFuP\",\n  \"type\": \"spacer\"\n },\n {\n  \"data\": {\n   \"col\": 6,\n   \"custom_block_name\": \"SR Unpaid By Payment Method\"\n  },\n  \"id\": \"srunpaidmodedocupoint\",\n  \"type\": \"custom_block\"\n },\n {\n  \"data\": {\n   \"col\": 3,\n   \"shortcut_name\": \"Service Request\"\n  },\n  \"id\": \"netwMeuAfr\",\n  \"type\": \"shortcut\"\n },\n {\n  \"data\": {\n   \"col\": 3,\n   \"shortcut_name\": \"Employee Registration\"\n  },\n  \"id\": \"L4MvCX-X3Z\",\n  \"type\": \"shortcut\"\n },\n {\n  \"data\": {\n   \"col\": 3,\n   \"shortcut_name\": \"Customer\"\n  },\n  \"id\": \"aJXujXvHLL\",\n  \"type\": \"shortcut\"\n },\n {\n  \"data\": {\n   \"col\": 3,\n   \"shortcut_name\": \"Customer Document Registration\"\n  },\n  \"id\": \"qOrNaEo5IQ\",\n  \"type\": \"shortcut\"\n },\n {\n  \"data\": {\n   \"col\": 12\n  },\n  \"id\": \"WtjKCSUByd\",\n  \"type\": \"spacer\"\n },\n {\n  \"data\": {\n   \"col\": 3,\n   \"shortcut_name\": \"Document Type Master\"\n  },\n  \"id\": \"BfnoS7SdCg\",\n  \"type\": \"shortcut\"\n },\n {\n  \"data\": {\n   \"col\": 3,\n   \"shortcut_name\": \"Service Charge Slab\"\n  },\n  \"id\": \"5pji5Qfl_S\",\n  \"type\": \"shortcut\"\n },\n {\n  \"data\": {\n   \"col\": 3,\n   \"shortcut_name\": \"Docupoint Settings\"\n  },\n  \"id\": \"fJKHlDU6-A\",\n  \"type\": \"shortcut\"\n },\n {\n  \"data\": {\n   \"col\": 3,\n   \"shortcut_name\": \"Document Alert Log\"\n  },\n  \"id\": \"1tF_ed9Vzf\",\n  \"type\": \"shortcut\"\n },\n {\n  \"data\": {\n   \"col\": 3,\n   \"shortcut_name\": \"Service Request Reconciliation Log\"\n  },\n  \"id\": \"zRXkRmYfrX\",\n  \"type\": \"shortcut\"\n },\n {\n  \"data\": {\n   \"col\": 3,\n   \"shortcut_name\": \"Service Request Government Payment\"\n  },\n  \"id\": \"srgpshort01\",\n  \"type\": \"shortcut\"\n }\n]",
  "creation": "2025-10-22 17:08:41.491275",
- "custom_blocks": [],
+ "custom_blocks": [
+  {
+   "custom_block_name": "SR Unpaid By Payment Method",
+   "label": "Unpaid Entries by Payment Method"
+  }
+ ],
  "docstatus": 0,
  "doctype": "Workspace",
  "for_user": "",
@@ -13,7 +18,7 @@
  "is_hidden": 0,
  "label": "DocuPoint",
  "links": [],
- "modified": "2025-12-30 15:25:53.519003",
+ "modified": "2026-03-03 16:58:54.397105",
  "modified_by": "Administrator",
  "module": "Ag Docs",
  "name": "DocuPoint",
@@ -53,8 +58,24 @@
   {
    "color": "Grey",
    "doc_view": "List",
+   "label": "Service Charge Slab",
+   "link_to": "Service Charge Slab",
+   "stats_filter": "[]",
+   "type": "DocType"
+  },
+  {
+   "color": "Grey",
+   "doc_view": "List",
    "label": "Docupoint Settings",
    "link_to": "Docupoint Settings",
+   "type": "DocType"
+  },
+  {
+   "color": "Grey",
+   "doc_view": "List",
+   "label": "Service Request Reconciliation Log",
+   "link_to": "Service Request Reconciliation Log",
+   "stats_filter": "[]",
    "type": "DocType"
   },
   {
@@ -97,6 +118,14 @@
    "link_to": "Document Type Master",
    "stats_filter": "[]",
    "type": "DocType"
+  },
+  {
+   "color": "Blue",
+   "doc_view": "",
+   "label": "Service Request Government Payment",
+   "link_to": "",
+   "type": "URL",
+   "url": "/app/service_request_payment_reconciliation_tool"
   }
  ],
  "title": "DocuPoint"

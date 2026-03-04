@@ -1,7 +1,7 @@
 import frappe
 from frappe import _
 from frappe.contacts.doctype.contact.contact import get_default_contact
-from frappe.utils import nowdate, add_days, cint, flt
+from frappe.utils import nowdate, now_datetime, add_days, cint, flt
 
 TARGET_SITE = "demo.ag-erp.cloud"
 
@@ -399,14 +399,74 @@ def ensure_sales_order_item_delivery_date(row, parent_doc=None):
     row.delivery_date = reference_date
 
 
+def get_effective_service_charge_slab(customer=None, company=None):
+    """Return customer slab, otherwise default slab."""
+    customer = (customer or "").strip()
+    company = (company or "").strip()
+
+    if customer and frappe.db.has_column("Customer", "custom_service_charge_slab"):
+        slab = frappe.db.get_value("Customer", customer, "custom_service_charge_slab")
+        if slab:
+            return slab
+
+    if not frappe.db.has_column("Service Charge Slab", "is_default"):
+        return ""
+
+    if company:
+        slab = frappe.db.get_value(
+            "Service Charge Slab",
+            {"enabled": 1, "is_default": 1, "company": company},
+            "name",
+        )
+        if slab:
+            return slab
+
+    slab = frappe.db.get_value(
+        "Service Charge Slab",
+        {"enabled": 1, "is_default": 1, "company": ""},
+        "name",
+    )
+    if slab:
+        return slab
+
+    return (
+        frappe.db.get_value(
+            "Service Charge Slab",
+            {"enabled": 1, "is_default": 1},
+            "name",
+        )
+        or ""
+    )
+
+
+@frappe.whitelist()
+@frappe.read_only()
+def get_effective_service_charge_slab_for_customer(customer=None, company=None):
+    return {
+        "service_charge_slab": get_effective_service_charge_slab(
+            customer=customer,
+            company=company,
+        )
+    }
+
+
 # ============================================================
 # Get service charge for an item from a slab
 # ============================================================
 @frappe.whitelist()
-def get_service_charge_from_slab(slab=None, item=None, slab_name=None, item_code=None):
+def get_service_charge_from_slab(
+    slab=None,
+    item=None,
+    slab_name=None,
+    item_code=None,
+    customer=None,
+    company=None,
+):
     # Support both naming styles
     slab = slab or slab_name
     item = item or item_code
+
+    slab = slab or get_effective_service_charge_slab(customer=customer, company=company)
 
     if not slab or not item:
         return {}
@@ -584,6 +644,18 @@ def _assert_can_create(doctype):
     )
 
 
+def _assert_bulk_reconciliation_permission():
+    roles = set(frappe.get_roles() or [])
+    has_role = "System Manager" in roles or "Accounts User" in roles
+    if has_role:
+        return
+
+    frappe.throw(
+        _("You are not permitted to perform bulk government reconciliation."),
+        frappe.PermissionError,
+    )
+
+
 def _get_mode_of_payment_account(mode_of_payment, company):
     if not mode_of_payment or not company:
         return ""
@@ -595,9 +667,1204 @@ def _get_mode_of_payment_account(mode_of_payment, company):
     ) or ""
 
 
+def _derive_service_request_payment_status(sr_doc):
+    payable_rows = 0
+    paid_rows = 0
+
+    for row in sr_doc.get("work_details") or []:
+        item_status = (row.status or "").strip().lower()
+        mode = (row.payment_type or "").strip()
+        amount = (flt(row.gov_charge) or 0) * (flt(row.qty) or 0)
+        if item_status != "completed" or not mode or amount <= 0:
+            continue
+
+        payable_rows += 1
+        if _is_paid_service_row(row):
+            paid_rows += 1
+
+    if payable_rows == 0:
+        return "No Payment"
+    if paid_rows == 0:
+        return "Unpaid"
+    if paid_rows == payable_rows:
+        return "Paid"
+    return "Partially Paid"
+
+
+def _create_bulk_reconciliation_log(posting_date, journals, rows):
+    log = frappe.new_doc("Service Request Reconciliation Log")
+    log.posting_date = posting_date
+    log.status = "Completed"
+    log.total_journals = len(journals or [])
+    log.total_rows = len(rows or [])
+    log.total_amount = sum(flt(row.get("amount")) for row in (rows or []))
+
+    for row in rows or []:
+        log.append(
+            "entries",
+            {
+                "company": row.get("company"),
+                "customer": row.get("customer"),
+                "service_request": row.get("service_request"),
+                "row_id": row.get("row_id"),
+                "service_request_item": row.get("service_request_item"),
+                "mode_of_payment": row.get("mode_of_payment"),
+                "amount": row.get("amount"),
+                "journal_entry": row.get("journal_entry"),
+            },
+        )
+
+    log.insert(ignore_permissions=True)
+    return log.name
+
+
+def _validate_not_future_posting_date(posting_date):
+    posting_date = posting_date or nowdate()
+    if posting_date > nowdate():
+        frappe.throw(_("Posting Date cannot be in the future."))
+    return posting_date
+
+
+@frappe.whitelist()
+@frappe.read_only()
+def get_bulk_pending_government_payment_rows(
+    service_requests=None,
+    company=None,
+    customer=None,
+    mode_of_payment=None,
+    limit=500,
+):
+    _assert_bulk_reconciliation_permission()
+
+    if isinstance(service_requests, str):
+        service_requests = frappe.parse_json(service_requests)
+
+    requested = []
+    if isinstance(service_requests, (list, tuple, set)):
+        requested = [str(v).strip() for v in service_requests if str(v or "").strip()]
+
+    rows = []
+    query_filters = {"docstatus": 1}
+    if company:
+        query_filters["company"] = company
+    if customer:
+        query_filters["customer"] = customer
+    if requested:
+        query_filters["name"] = ("in", requested)
+
+    requests = frappe.get_all(
+        "Service Request",
+        filters=query_filters,
+        fields=["name", "company", "customer", "date"],
+        limit_page_length=max(1, cint(limit or 500)),
+    )
+
+    for request_row in requests:
+        sr = frappe.get_doc("Service Request", request_row.name)
+        for row in _get_pending_government_payment_rows(sr):
+            mode = (row.get("mode_of_payment") or "").strip()
+            if mode_of_payment and mode != mode_of_payment:
+                continue
+
+            row_identifier = str(row.get("row_id") or "").strip()
+            row_name = row_identifier if not row_identifier.isdigit() else ""
+            rows.append(
+                {
+                    "service_request": sr.name,
+                    "service_request_date": request_row.date,
+                    "company": request_row.company,
+                    "customer": request_row.customer,
+                    "row_id": row_identifier,
+                    "row_name": row_name,
+                    "item_code": row.get("item_code"),
+                    "item_name": row.get("item_name"),
+                    "mode_of_payment": mode,
+                    "amount": flt(row.get("amount")),
+                }
+            )
+
+    rows.sort(
+        key=lambda d: (
+            d.get("mode_of_payment") or "",
+            d.get("service_request") or "",
+            d.get("row_id") or "",
+        )
+    )
+
+    by_mode = {}
+    for row in rows:
+        mode = row["mode_of_payment"]
+        by_mode[mode] = by_mode.get(mode, 0) + flt(row["amount"])
+
+    return {
+        "count": len(rows),
+        "total_amount": sum(flt(row["amount"]) for row in rows),
+        "rows": rows,
+        "modes": [{"mode": mode, "amount": amount} for mode, amount in by_mode.items()],
+    }
+
+
+@frappe.whitelist()
+@frappe.read_only()
+def get_unpaid_entries_grouped_by_payment_method(company=None, posting_date=None):
+    """Dashboard helper: unpaid government-payment entries grouped by payment mode."""
+    posting_date = posting_date or nowdate()
+
+    response = get_bulk_pending_government_payment_rows(
+        company=company,
+        limit=5000,
+    )
+
+    grouped = {}
+    for row in response.get("rows") or []:
+        row_date = str(row.get("service_request_date") or "").strip()
+        if row_date and row_date > posting_date:
+            continue
+
+        mode = (row.get("mode_of_payment") or _("Not Set")).strip() or _("Not Set")
+        data = grouped.setdefault(
+            mode,
+            {
+                "mode_of_payment": mode,
+                "entry_count": 0,
+                "service_requests": set(),
+                "total_amount": 0.0,
+            },
+        )
+        data["entry_count"] += 1
+        data["total_amount"] += flt(row.get("amount"))
+        if row.get("service_request"):
+            data["service_requests"].add(row.get("service_request"))
+
+    rows = []
+    for mode, data in grouped.items():
+        rows.append(
+            {
+                "mode_of_payment": mode,
+                "entry_count": data["entry_count"],
+                "service_request_count": len(data["service_requests"]),
+                "total_amount": flt(data["total_amount"]),
+            }
+        )
+
+    rows.sort(key=lambda d: d["total_amount"], reverse=True)
+    return {
+        "posting_date": posting_date,
+        "company": company,
+        "total_modes": len(rows),
+        "total_entries": sum(d["entry_count"] for d in rows),
+        "total_amount": sum(flt(d["total_amount"]) for d in rows),
+        "rows": rows,
+    }
+
+
+@frappe.whitelist()
+def create_bulk_government_charge_journal_entries(entries, posting_date=None):
+    _assert_bulk_reconciliation_permission()
+
+    if isinstance(entries, str):
+        entries = frappe.parse_json(entries)
+    if not isinstance(entries, list) or not entries:
+        frappe.throw(_("Select at least one unpaid row."))
+
+    posting_date = _validate_not_future_posting_date(posting_date)
+    _assert_can_create("Journal Entry")
+
+    indexed = {}
+    for raw in entries:
+        if not isinstance(raw, dict):
+            continue
+        service_request = (raw.get("service_request") or "").strip()
+        if not service_request:
+            continue
+
+        mode = (raw.get("mode_of_payment") or "").strip()
+        row_id = str(raw.get("row_id") or "").strip()
+        row_name = str(raw.get("row_name") or "").strip()
+        key_id = row_id or row_name
+        if not key_id:
+            continue
+
+        unique_key = f"{service_request}::{key_id}"
+        indexed[unique_key] = {
+            "service_request": service_request,
+            "mode_of_payment": mode,
+            "row_id": row_id,
+            "row_name": row_name,
+        }
+
+    if not indexed:
+        frappe.throw(_("Select at least one unpaid row."))
+
+    settings = frappe.get_cached_doc("Docupoint Settings")
+    gov_account = settings.get("government_charge_account")
+    if not gov_account:
+        frappe.throw(_("Please set the Government Charge Account in Docupoint Settings."))
+
+    grouped = {}
+    impacted_sr = {}
+
+    for entry in indexed.values():
+        sr = frappe.get_doc("Service Request", entry["service_request"])
+        if sr.docstatus != 1:
+            frappe.throw(
+                _("Service Request {0} must be submitted before reconciliation.").format(sr.name)
+            )
+
+        selected_row = None
+        selected_row_key = ""
+        for row in sr.get("work_details") or []:
+            current_row_id = str(cint(row.row_id or 0) or "").strip()
+            row_name = str(row.name or "").strip()
+            if entry["row_id"] and entry["row_id"] == current_row_id:
+                selected_row = row
+                selected_row_key = current_row_id or row_name
+                break
+            if entry["row_id"] and entry["row_id"] == row_name:
+                selected_row = row
+                selected_row_key = current_row_id or row_name
+                break
+            if entry["row_name"] and entry["row_name"] == row_name:
+                selected_row = row
+                selected_row_key = current_row_id or row_name
+                break
+
+        if not selected_row:
+            frappe.throw(
+                _("Row {0} was not found in Service Request {1}.").format(
+                    entry["row_id"] or entry["row_name"], sr.name
+                )
+            )
+
+        status = (selected_row.status or "").strip().lower()
+        if status != "completed":
+            frappe.throw(
+                _("Row {0} in {1} is not Completed.").format(
+                    selected_row_key or selected_row.idx, sr.name
+                )
+            )
+
+        row_mode = (selected_row.payment_type or "").strip()
+        if not row_mode:
+            frappe.throw(
+                _("Payment Type is required on row {0} in {1}.").format(
+                    selected_row_key or selected_row.idx, sr.name
+                )
+            )
+
+        if entry["mode_of_payment"] and row_mode != entry["mode_of_payment"]:
+            frappe.throw(
+                _("Mode mismatch on row {0} in {1}.").format(
+                    selected_row_key or selected_row.idx, sr.name
+                )
+            )
+
+        if _is_paid_service_row(selected_row):
+            frappe.throw(
+                _("Row {0} in {1} is already paid.").format(
+                    selected_row_key or selected_row.idx, sr.name
+                )
+            )
+
+        amount = (flt(selected_row.gov_charge) or 0) * (flt(selected_row.qty) or 0)
+        if amount <= 0:
+            frappe.throw(
+                _("Government amount must be greater than zero for row {0} in {1}.").format(
+                    selected_row_key or selected_row.idx, sr.name
+                )
+            )
+
+        mop_account = _get_mode_of_payment_account(row_mode, sr.company)
+        if not mop_account:
+            frappe.throw(
+                _("Mode of Payment {0} has no account for company {1}.").format(
+                    row_mode, sr.company
+                )
+            )
+
+        bucket_key = (sr.company, row_mode)
+        grouped.setdefault(bucket_key, []).append(
+            {
+                "sr_name": sr.name,
+                "sr_doc": sr,
+                "row": selected_row,
+                "row_key": selected_row_key,
+                "amount": amount,
+                "mop_account": mop_account,
+            }
+        )
+        impacted_sr[sr.name] = sr
+
+    created = []
+    log_rows = []
+    for (entry_company, mode), bucket_rows in grouped.items():
+        sr_names = sorted({d["sr_name"] for d in bucket_rows})
+        je = frappe.new_doc("Journal Entry")
+        je.voucher_type = "Journal Entry"
+        je.company = entry_company
+        je.posting_date = posting_date
+        je.user_remark = _("Bulk government charges reconciliation ({0}) - SR: {1}").format(
+            mode, ", ".join(sr_names)
+        )
+
+        total_amount = 0
+        for payload in bucket_rows:
+            row = payload["row"]
+            amount = flt(payload["amount"])
+            total_amount += amount
+            line_note = _("SR {0} | {1}").format(
+                payload["sr_name"], row.item_code or row.item_name or row.name
+            )
+
+            je.append(
+                "accounts",
+                {
+                    "account": gov_account,
+                    "debit_in_account_currency": amount,
+                    "credit_in_account_currency": 0,
+                    "description": line_note,
+                    "user_remark": line_note,
+                },
+            )
+            je.append(
+                "accounts",
+                {
+                    "account": payload["mop_account"],
+                    "credit_in_account_currency": amount,
+                    "debit_in_account_currency": 0,
+                    "description": line_note,
+                    "user_remark": line_note,
+                },
+            )
+
+        je.flags.ignore_permissions = True
+        je.insert()
+        je.submit()
+
+        per_sr_totals = {}
+        for payload in bucket_rows:
+            sr_name = payload["sr_name"]
+            row = payload["row"]
+            amount = flt(payload["amount"])
+            per_sr_totals[sr_name] = per_sr_totals.get(sr_name, 0) + amount
+
+            row.paid_status = "Paid"
+            row.paid_amount = amount
+            row.payment_reference = je.name
+            log_rows.append(
+                {
+                    "company": entry_company,
+                    "customer": payload["sr_doc"].customer,
+                    "service_request": sr_name,
+                    "row_id": str(cint(row.row_id or 0) or ""),
+                    "service_request_item": row.name,
+                    "mode_of_payment": mode,
+                    "amount": amount,
+                    "journal_entry": je.name,
+                }
+            )
+
+        for sr_name, amount in per_sr_totals.items():
+            sr_doc = impacted_sr[sr_name]
+            sr_doc.flags.ignore_validate_update_after_submit = True
+            sr_doc.append(
+                "government_payments",
+                {
+                    "mode_of_payment": mode,
+                    "amount": amount,
+                    "posting_date": posting_date,
+                    "journal_entry": je.name,
+                },
+            )
+
+        created.append(
+            {
+                "journal_entry": je.name,
+                "company": entry_company,
+                "mode_of_payment": mode,
+                "amount": total_amount,
+                "row_count": len(bucket_rows),
+                "service_request_count": len({d["sr_name"] for d in bucket_rows}),
+            }
+        )
+
+    for sr in impacted_sr.values():
+        sr.payment_status = _derive_service_request_payment_status(sr)
+        sr.save(ignore_permissions=True)
+
+    log_name = _create_bulk_reconciliation_log(posting_date, created, log_rows)
+    return {"journals": created, "log_name": log_name}
+
+
+@frappe.whitelist()
+def fetch_service_request_reconciliation_unpaid_entries(company, customer=None, mode_of_payment=None, limit=5000):
+    """Tool API: return unpaid government-payment rows for Service Request reconciliation UI."""
+    if not company:
+        frappe.throw(_("Company is required."))
+
+    response = get_bulk_pending_government_payment_rows(
+        company=company,
+        customer=customer,
+        mode_of_payment=mode_of_payment,
+        limit=limit,
+    )
+    rows = response.get("rows") or []
+    transformed_rows = []
+    for row in rows:
+        transformed_rows.append(
+            {
+                "select_row": 1,
+                "service_request": row.get("service_request"),
+                "service_request_date": row.get("service_request_date"),
+                "customer": row.get("customer"),
+                "mode_of_payment": row.get("mode_of_payment"),
+                "item_code": row.get("item_code") or row.get("item_name"),
+                "amount": row.get("amount"),
+                "row_id": row.get("row_id"),
+                "service_request_item": row.get("row_name"),
+            }
+        )
+
+    return {
+        "rows": transformed_rows,
+        "total_rows": len(transformed_rows),
+        "selected_rows": len(transformed_rows),
+        "total_amount": sum(flt(row.get("amount")) for row in transformed_rows),
+    }
+
+
+@frappe.whitelist()
+def reconcile_service_request_unpaid_entries(posting_date, entries):
+    """Tool API: reconcile selected unpaid government-payment rows into grouped Journal Entries."""
+    posting_date = _validate_not_future_posting_date(posting_date)
+
+    if isinstance(entries, str):
+        entries = frappe.parse_json(entries)
+
+    if not isinstance(entries, list):
+        frappe.throw(_("Entries must be a list."))
+
+    payload = []
+    for row in entries:
+        if not isinstance(row, dict):
+            continue
+        if not cint(row.get("select_row")):
+            continue
+        if row.get("journal_entry"):
+            continue
+        payload.append(
+            {
+                "service_request": row.get("service_request"),
+                "row_id": row.get("row_id"),
+                "row_name": row.get("service_request_item"),
+                "mode_of_payment": row.get("mode_of_payment"),
+            }
+        )
+
+    if not payload:
+        frappe.throw(_("Select at least one unpaid row to reconcile."))
+
+    return create_bulk_government_charge_journal_entries(
+        entries=payload,
+        posting_date=posting_date,
+    )
+
+
+@frappe.whitelist()
+def cleanup_service_request_reconciliation_test_data():
+    """One-time cleanup for old test batches/logs/journals created by SR reconciliation tool."""
+    roles = set(frappe.get_roles() or [])
+    if "System Manager" not in roles:
+        frappe.throw(_("Only System Manager can run cleanup."), frappe.PermissionError)
+
+    removed_batches = []
+    removed_logs = []
+    removed_journals = []
+    touched_requests = set()
+
+    # Remove existing batch docs
+    if frappe.db.exists("DocType", "Service Request Payment Reconciliation"):
+        batches = frappe.get_all(
+            "Service Request Payment Reconciliation",
+            fields=["name"],
+            limit_page_length=1000,
+        )
+        for row in batches:
+            try:
+                frappe.delete_doc(
+                    "Service Request Payment Reconciliation",
+                    row.name,
+                    ignore_permissions=True,
+                    force=True,
+                )
+                removed_batches.append(row.name)
+            except Exception:
+                pass
+
+    # Collect target JEs from reconciliation logs and JE remarks
+    target_journals = set()
+    logs = frappe.get_all(
+        "Service Request Reconciliation Log",
+        fields=["name"],
+        limit_page_length=1000,
+    )
+    for log_row in logs:
+        try:
+            log_doc = frappe.get_doc("Service Request Reconciliation Log", log_row.name)
+            for item in log_doc.get("entries") or []:
+                if item.journal_entry:
+                    target_journals.add(item.journal_entry)
+            frappe.delete_doc(
+                "Service Request Reconciliation Log",
+                log_row.name,
+                ignore_permissions=True,
+                force=True,
+            )
+            removed_logs.append(log_row.name)
+        except Exception:
+            pass
+
+    journals_by_remark = frappe.get_all(
+        "Journal Entry",
+        filters={"user_remark": ("like", "Bulk government charges reconciliation%")},
+        fields=["name"],
+        limit_page_length=1000,
+    )
+    for je_row in journals_by_remark:
+        target_journals.add(je_row.name)
+
+    # Unlink references from Service Request before cancel/delete
+    requests = frappe.get_all(
+        "Service Request",
+        filters={"docstatus": ("<", 2)},
+        fields=["name"],
+        limit_page_length=5000,
+    )
+    for request_row in requests:
+        sr = frappe.get_doc("Service Request", request_row.name)
+        changed = False
+        for row in sr.get("work_details") or []:
+            if row.payment_reference and row.payment_reference in target_journals:
+                # Direct DB update avoids update-after-submit guard for one-time cleanup.
+                frappe.db.set_value(
+                    "Service Request Item",
+                    row.name,
+                    "payment_reference",
+                    "",
+                    update_modified=False,
+                )
+                changed = True
+
+        for pay_row in sr.get("government_payments") or []:
+            if pay_row.journal_entry in target_journals:
+                frappe.db.delete("Service Request Government Payment", {"name": pay_row.name})
+                changed = True
+
+        if changed:
+            touched_requests.add(sr.name)
+
+    # Cancel and delete matched Journal Entries
+    for je_name in sorted(target_journals):
+        status = cint(frappe.db.get_value("Journal Entry", je_name, "docstatus") or 0)
+        if status == 1:
+            try:
+                frappe.get_doc("Journal Entry", je_name).cancel()
+            except Exception:
+                continue
+        try:
+            frappe.delete_doc("Journal Entry", je_name, ignore_permissions=True, force=True)
+            removed_journals.append(je_name)
+        except Exception:
+            pass
+
+    return {
+        "removed_batches": removed_batches,
+        "removed_logs": removed_logs,
+        "removed_journals": removed_journals,
+        "touched_requests": sorted(touched_requests),
+    }
+
+
+@frappe.whitelist()
+def sync_service_request_payment_status(service_request=None):
+    """Recompute and persist payment_status from row-level government payment state."""
+    roles = set(frappe.get_roles() or [])
+    if "System Manager" not in roles:
+        frappe.throw(_("Only System Manager can run payment status sync."), frappe.PermissionError)
+
+    filters = {}
+    if service_request:
+        filters["name"] = service_request
+
+    names = frappe.get_all(
+        "Service Request",
+        filters=filters,
+        pluck="name",
+        limit_page_length=5000,
+    )
+
+    updated = []
+    for name in names:
+        sr = frappe.get_doc("Service Request", name)
+        new_status = _derive_service_request_payment_status(sr)
+        if (sr.payment_status or "") == new_status:
+            continue
+
+        sr.payment_status = new_status
+        if sr.docstatus == 1:
+            sr.flags.ignore_validate_update_after_submit = True
+        sr.save(ignore_permissions=True)
+        updated.append({"service_request": name, "payment_status": new_status})
+
+    return {"updated_count": len(updated), "updated": updated}
+
+
+@frappe.whitelist()
+def sync_service_request_row_payment_state(service_request=None):
+    """Re-run Service Request row payment-state logic (Paid/Unpaid/No Payment)."""
+    roles = set(frappe.get_roles() or [])
+    if "System Manager" not in roles:
+        frappe.throw(_("Only System Manager can run row payment-state sync."), frappe.PermissionError)
+
+    filters = {}
+    if service_request:
+        filters["name"] = service_request
+
+    names = frappe.get_all(
+        "Service Request",
+        filters=filters,
+        pluck="name",
+        limit_page_length=5000,
+    )
+
+    touched = []
+    for name in names:
+        sr = frappe.get_doc("Service Request", name)
+        row_changed = False
+        for row in sr.get("work_details") or []:
+            item_status = (row.status or "").strip().lower()
+            mode = (row.payment_type or "").strip()
+            amount = (flt(row.gov_charge) or 0) * (flt(row.qty) or 0)
+
+            if item_status == "completed" and mode and amount <= 0:
+                updates = {}
+                if (row.paid_status or "") != "No Payment":
+                    updates["paid_status"] = "No Payment"
+                if flt(row.paid_amount) != 0:
+                    updates["paid_amount"] = 0
+                if row.payment_reference:
+                    updates["payment_reference"] = ""
+                if updates:
+                    frappe.db.set_value(
+                        "Service Request Item",
+                        row.name,
+                        updates,
+                        update_modified=False,
+                    )
+                    row_changed = True
+
+        new_status = _derive_service_request_payment_status(sr)
+        if (sr.payment_status or "") != new_status:
+            frappe.db.set_value(
+                "Service Request",
+                sr.name,
+                "payment_status",
+                new_status,
+                update_modified=False,
+            )
+            row_changed = True
+
+        if row_changed:
+            touched.append(name)
+
+    return {"updated_count": len(touched), "updated": touched}
+
+
+@frappe.whitelist()
+def ensure_docupoint_reconciliation_tool_shortcut():
+    """Ensure DocuPoint workspace has a shortcut card for the reconciliation Page tool."""
+    if not frappe.db.exists("Workspace", "DocuPoint"):
+        return {"updated": False, "reason": "Workspace not found"}
+
+    workspace = frappe.get_doc("Workspace", "DocuPoint")
+    shortcut_label = "Payment Reconciliation Tool"
+    page_name = "service_request_payment_reconciliation_tool"
+
+    existing = {row.label for row in (workspace.shortcuts or []) if row.label}
+    if shortcut_label not in existing:
+        workspace.append(
+            "shortcuts",
+            {
+                "type": "URL",
+                "label": shortcut_label,
+                "url": f"/app/{page_name}",
+                "color": "Blue",
+            },
+        )
+    else:
+        for row in workspace.shortcuts or []:
+            if row.label != shortcut_label:
+                continue
+            row.type = "URL"
+            row.url = f"/app/{page_name}"
+            row.link_to = ""
+
+    try:
+        content = frappe.parse_json(workspace.content) if workspace.content else []
+        if not isinstance(content, list):
+            content = []
+    except Exception:
+        content = []
+
+    exists_in_content = any(
+        block.get("type") == "shortcut"
+        and (block.get("data") or {}).get("shortcut_name") == shortcut_label
+        for block in content
+    )
+    if not exists_in_content:
+        content.append(
+            {
+                "id": "srprtool01",
+                "type": "shortcut",
+                "data": {"shortcut_name": shortcut_label, "col": 3},
+            }
+        )
+        workspace.content = frappe.as_json(content)
+
+    workspace.save(ignore_permissions=True)
+    frappe.clear_cache(doctype="Workspace")
+    return {"updated": True, "workspace": "DocuPoint", "shortcut": shortcut_label}
+
+
+@frappe.whitelist()
+def ensure_docupoint_government_payment_doctype_shortcut():
+    """Backwards-compatible helper: map government payment shortcut to reconciliation page."""
+    if not frappe.db.exists("Workspace", "DocuPoint"):
+        return {"updated": False, "reason": "Workspace not found"}
+
+    workspace = frappe.get_doc("Workspace", "DocuPoint")
+    shortcut_label = "Service Request Government Payment"
+    page_route = "/app/service_request_payment_reconciliation_tool"
+
+    existing = {row.label for row in (workspace.shortcuts or []) if row.label}
+    if shortcut_label not in existing:
+        workspace.append(
+            "shortcuts",
+            {
+                "type": "URL",
+                "label": shortcut_label,
+                "url": page_route,
+                "color": "Blue",
+            },
+        )
+    else:
+        for row in workspace.shortcuts or []:
+            if row.label != shortcut_label:
+                continue
+            row.type = "URL"
+            row.url = page_route
+            row.link_to = ""
+
+    try:
+        content = frappe.parse_json(workspace.content) if workspace.content else []
+        if not isinstance(content, list):
+            content = []
+    except Exception:
+        content = []
+
+    exists_in_content = any(
+        block.get("type") == "shortcut"
+        and (block.get("data") or {}).get("shortcut_name") == shortcut_label
+        for block in content
+    )
+    if not exists_in_content:
+        content.append(
+            {
+                "id": "srgpshort01",
+                "type": "shortcut",
+                "data": {"shortcut_name": shortcut_label, "col": 3},
+            }
+        )
+        workspace.content = frappe.as_json(content)
+
+    workspace.save(ignore_permissions=True)
+    frappe.clear_cache(doctype="Workspace")
+    return {"updated": True, "workspace": "DocuPoint", "shortcut": shortcut_label}
+
+
+@frappe.whitelist()
+def force_fix_docupoint_government_payment_shortcut():
+    """Force-fix DocuPoint government payment shortcut route in DB."""
+    label = "Service Request Government Payment"
+    route = "/app/service_request_payment_reconciliation_tool"
+
+    rows = frappe.get_all(
+        "Workspace Shortcut",
+        filters={"parent": "DocuPoint", "label": label},
+        fields=["name"],
+        limit_page_length=20,
+    )
+    updated = []
+    for row in rows:
+        frappe.db.set_value(
+            "Workspace Shortcut",
+            row.name,
+            {"type": "URL", "url": route, "link_to": ""},
+            update_modified=False,
+        )
+        updated.append(row.name)
+
+    frappe.db.commit()
+    frappe.clear_cache(doctype="Workspace")
+    return {"updated_count": len(updated), "updated": updated, "url": route}
+
+
+@frappe.whitelist()
+def ensure_docupoint_unpaid_by_mode_custom_block():
+    """Create/update unpaid-by-mode dashboard block and attach it to DocuPoint workspace."""
+    if not frappe.db.exists("Workspace", "DocuPoint"):
+        return {"updated": False, "reason": "Workspace not found"}
+
+    block_name = "SR Unpaid By Payment Method"
+    block_html = """
+<div class="sr-unpaid-mode-widget">
+  <div class="sr-unpaid-header">
+    <div>
+      <h4>Unpaid Entries by Payment Method</h4>
+      <div class="sr-unpaid-sub">Government payment pending entries up to today</div>
+    </div>
+    <button class="btn btn-xs btn-default" type="button" data-action="refresh">Refresh</button>
+  </div>
+  <div class="sr-unpaid-summary" data-role="summary">Loading...</div>
+  <div class="sr-unpaid-table-wrap">
+    <table class="sr-unpaid-table">
+      <thead>
+        <tr>
+          <th>Mode of Payment</th>
+          <th>Entries</th>
+          <th>Service Requests</th>
+          <th class="text-right">Amount</th>
+        </tr>
+      </thead>
+      <tbody data-role="rows">
+        <tr><td colspan="4">Loading...</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+""".strip()
+    block_script = """
+(function () {
+  const summary = root_element.querySelector('[data-role="summary"]');
+  const rowsEl = root_element.querySelector('[data-role="rows"]');
+  const refreshBtn = root_element.querySelector('[data-action="refresh"]');
+
+  const fmtMoney = (v) => {
+    const amount = flt(v || 0);
+        const formatted = frappe.format(amount, { fieldtype: "Currency" }) || "";
+        return String(formatted).replace(/<[^>]*>/g, "").trim();
+  };
+
+  const render = (data) => {
+    const rows = data.rows || [];
+    summary.textContent =
+      `Modes: ${data.total_modes || 0} | Entries: ${data.total_entries || 0} | Total: ${fmtMoney(data.total_amount)}`;
+
+    if (!rows.length) {
+      rowsEl.innerHTML = '<tr><td colspan="4" class="text-muted">No unpaid entries.</td></tr>';
+      return;
+    }
+
+    rowsEl.innerHTML = rows
+      .map((d) => `
+        <tr>
+          <td>${frappe.utils.escape_html(d.mode_of_payment || "")}</td>
+          <td>${d.entry_count || 0}</td>
+          <td>${d.service_request_count || 0}</td>
+          <td class="text-right">${fmtMoney(d.total_amount)}</td>
+        </tr>
+      `)
+      .join('');
+  };
+
+  const load = () => {
+    rowsEl.innerHTML = '<tr><td colspan="4" class="text-muted">Loading...</td></tr>';
+    const company = frappe.defaults.get_user_default("Company") || undefined;
+    frappe.call({
+      method: "service_workorder.api.get_unpaid_entries_grouped_by_payment_method",
+      args: {
+        company: company,
+        posting_date: frappe.datetime.get_today(),
+      },
+    }).then((r) => {
+      render(r.message || {});
+    }).catch((e) => {
+      console.error(e);
+      summary.textContent = "Unable to load unpaid entries.";
+      rowsEl.innerHTML = '<tr><td colspan="4" class="text-danger">Failed to load data.</td></tr>';
+    });
+  };
+
+  if (refreshBtn) refreshBtn.addEventListener("click", load);
+  load();
+})();
+""".strip()
+    block_style = """
+:host .sr-unpaid-mode-widget {
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  padding: 12px;
+  background: var(--fg-color);
+}
+:host .sr-unpaid-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+}
+:host .sr-unpaid-header h4 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+:host .sr-unpaid-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+:host .sr-unpaid-summary {
+  font-size: 12px;
+  margin: 8px 0 10px;
+  color: var(--text-muted);
+}
+:host .sr-unpaid-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+:host .sr-unpaid-table th,
+:host .sr-unpaid-table td {
+  border-top: 1px solid var(--border-color);
+  padding: 6px;
+  font-size: 12px;
+}
+:host .sr-unpaid-table thead th {
+  border-top: none;
+  text-align: left;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+:host .text-right {
+  text-align: right;
+}
+""".strip()
+
+    if frappe.db.exists("Custom HTML Block", block_name):
+        block = frappe.get_doc("Custom HTML Block", block_name)
+    else:
+        block = frappe.new_doc("Custom HTML Block")
+        block.name = block_name
+        block.private = 0
+
+    block.html = block_html
+    block.script = block_script
+    block.style = block_style
+    block.save(ignore_permissions=True)
+
+    updated_workspaces = []
+    for workspace_name in ("DocuPoint", "Home"):
+        if not frappe.db.exists("Workspace", workspace_name):
+            continue
+
+        workspace = frappe.get_doc("Workspace", workspace_name)
+        existing = {
+            row.custom_block_name for row in (workspace.custom_blocks or []) if row.custom_block_name
+        }
+        if block_name not in existing:
+            workspace.append(
+                "custom_blocks",
+                {
+                    "custom_block_name": block_name,
+                    "label": "Unpaid Entries by Payment Method",
+                },
+            )
+
+        try:
+            content = frappe.parse_json(workspace.content) if workspace.content else []
+            if not isinstance(content, list):
+                content = []
+        except Exception:
+            content = []
+
+        content = [
+            row
+            for row in content
+            if not (
+                row.get("type") == "custom_block"
+                and (row.get("data") or {}).get("custom_block_name") == block_name
+            )
+        ]
+
+        new_block = {
+            "id": f"srunpaidmode{workspace_name.lower()}",
+            "type": "custom_block",
+            "data": {"custom_block_name": block_name, "col": 6},
+        }
+
+        insert_at = len(content)
+        for idx, row in enumerate(content):
+            row_type = (row.get("type") or "").strip().lower()
+            if workspace_name == "Home" and row_type == "paragraph":
+                insert_at = idx
+                break
+            if workspace_name == "DocuPoint" and row_type == "shortcut":
+                insert_at = idx
+                break
+            if row_type == "spacer":
+                insert_at = idx + 1
+                break
+
+        content.insert(insert_at, new_block)
+        workspace.content = frappe.as_json(content)
+
+        workspace.save(ignore_permissions=True)
+        updated_workspaces.append(workspace_name)
+
+    frappe.clear_cache(doctype="Workspace")
+    return {"updated": True, "workspaces": updated_workspaces, "custom_block": block_name}
+
+
+@frappe.whitelist()
+def ensure_reconciliation_page_access():
+    """Allow all logged-in users to open reconciliation page route."""
+    page_name = "service_request_payment_reconciliation_tool"
+    if not frappe.db.exists("Page", page_name):
+        return {"updated": False, "reason": "Page not found", "page": page_name}
+
+    frappe.db.delete(
+        "Has Role",
+        {
+            "parenttype": "Page",
+            "parent": page_name,
+        },
+    )
+    frappe.db.set_value(
+        "Page",
+        page_name,
+        "modified",
+        now_datetime(),
+        update_modified=False,
+    )
+    frappe.db.commit()
+    frappe.clear_cache(doctype="Page")
+    return {"updated": True, "page": page_name}
+
+
+@frappe.whitelist()
+def ensure_reconciliation_page_route_alias():
+    """Create underscore route alias page and redirect to canonical reconciliation route."""
+    alias_name = "service-request-payment-reconciliation-tool"
+    canonical_route = "service_request_payment_reconciliation_tool"
+
+    if frappe.db.exists("Page", alias_name):
+        doc = frappe.get_doc("Page", alias_name)
+    else:
+        doc = frappe.new_doc("Page")
+        doc.name = alias_name
+        doc.title = "Service Request Payment Reconciliation Tool"
+        doc.module = "Ag Docs"
+        doc.standard = "No"
+        doc.system_page = 0
+
+    doc.script = (
+        f'frappe.pages["{alias_name}"].on_page_load = function() {{'
+        f'frappe.set_route("app", "{canonical_route}");'
+        "};"
+    )
+    doc.content = "<div></div>"
+    doc.save(ignore_permissions=True)
+    frappe.clear_cache(doctype="Page")
+    return {"updated": True, "alias": alias_name, "redirect_to": canonical_route}
+
+
+@frappe.whitelist()
+def reverse_bulk_government_reconciliation(log_name):
+    _assert_bulk_reconciliation_permission()
+
+    log = frappe.get_doc("Service Request Reconciliation Log", log_name)
+    if (log.status or "").strip().lower() == "reversed":
+        frappe.throw(_("Reconciliation log {0} is already reversed.").format(log.name))
+
+    journals = []
+    for row in log.get("entries") or []:
+        if row.journal_entry:
+            journals.append(row.journal_entry)
+    journals = sorted(set(journals))
+
+    for journal_entry in journals:
+        je_status = cint(frappe.db.get_value("Journal Entry", journal_entry, "docstatus") or 0)
+        if je_status == 2:
+            continue
+        if je_status != 1:
+            frappe.throw(
+                _("Journal Entry {0} is not submitted. Reverse it manually first.").format(
+                    journal_entry
+                )
+            )
+
+        je = frappe.get_doc("Journal Entry", journal_entry)
+        je.cancel()
+
+    by_sr = {}
+    for row in log.get("entries") or []:
+        by_sr.setdefault(row.service_request, []).append(row)
+
+    for sr_name, rows in by_sr.items():
+        sr = frappe.get_doc("Service Request", sr_name)
+        journal_set = {r.journal_entry for r in rows if r.journal_entry}
+
+        item_by_name = {d.name: d for d in (sr.get("work_details") or [])}
+        item_by_row_id = {
+            str(cint(d.row_id or 0)): d for d in (sr.get("work_details") or []) if cint(d.row_id or 0)
+        }
+
+        for row in rows:
+            target = None
+            if row.service_request_item and row.service_request_item in item_by_name:
+                target = item_by_name[row.service_request_item]
+            elif row.row_id and row.row_id in item_by_row_id:
+                target = item_by_row_id[row.row_id]
+
+            if not target:
+                continue
+
+            if row.journal_entry and (target.payment_reference or "") != row.journal_entry:
+                continue
+
+            target.paid_status = "Unpaid"
+            target.paid_amount = 0
+            target.payment_reference = ""
+
+        remaining = []
+        for payment_row in sr.get("government_payments") or []:
+            if payment_row.journal_entry in journal_set:
+                continue
+            remaining.append(payment_row)
+
+        sr.set("government_payments", remaining)
+        sr.payment_status = _derive_service_request_payment_status(sr)
+        sr.flags.ignore_validate_update_after_submit = True
+        sr.save(ignore_permissions=True)
+
+    log.status = "Reversed"
+    log.reversed_on = now_datetime()
+    log.reversed_by = frappe.session.user
+    log.save(ignore_permissions=True)
+
+    return {"log_name": log.name, "reversed_journals": journals}
+
+
 @frappe.whitelist()
 def create_government_charge_journal_entry(service_request, mode_of_payment, posting_date=None):
-    posting_date = posting_date or nowdate()
+    posting_date = _validate_not_future_posting_date(posting_date)
     return _create_government_payment_entry(service_request, mode_of_payment, posting_date)
 
 
@@ -625,7 +1892,7 @@ def create_batch_government_charge_journal_entries(service_request, modes, posti
         modes = frappe.parse_json(modes)
     if not modes:
         frappe.throw(_("Select at least one Mode of Payment."))
-    posting_date = posting_date or nowdate()
+    posting_date = _validate_not_future_posting_date(posting_date)
     created = []
     for entry in modes:
         mode_of_payment, selected_row_ids = _normalize_mode_and_row_ids(entry)
@@ -646,6 +1913,7 @@ def create_batch_government_charge_journal_entries(service_request, modes, posti
 
 
 def _create_government_payment_entry(service_request, mode_of_payment, posting_date, row_ids=None):
+    posting_date = _validate_not_future_posting_date(posting_date)
     mode_of_payment, selected_row_ids = _normalize_mode_and_row_ids(mode_of_payment, row_ids)
     if not service_request:
         frappe.throw(_("Service Request is required."))
@@ -718,17 +1986,20 @@ def _create_government_payment_entry(service_request, mode_of_payment, posting_d
     je.voucher_type = "Journal Entry"
     je.company = sr.company
     je.posting_date = posting_date
-    je.user_remark = _("Government charges for Service Request {0}").format(sr.name)
+    je.user_remark = _("Government charges for Service Request {0} ({1})").format(
+        sr.name, mode_of_payment
+    )
 
     for row, amount, _row_identifier in matching_rows:
-        description = row.item_code or row.item_name or row.get("name")
+        line_note = _("SR {0} | {1}").format(sr.name, row.item_code or row.item_name or row.get("name"))
         je.append(
             "accounts",
             {
                 "account": gov_account,
                 "debit_in_account_currency": amount,
                 "credit_in_account_currency": 0,
-                "description": description,
+                "description": line_note,
+                "user_remark": line_note,
             },
         )
         je.append(
@@ -737,7 +2008,8 @@ def _create_government_payment_entry(service_request, mode_of_payment, posting_d
                 "account": mop_account,
                 "credit_in_account_currency": amount,
                 "debit_in_account_currency": 0,
-                "description": description,
+                "description": line_note,
+                "user_remark": line_note,
             },
         )
 
@@ -752,6 +2024,7 @@ def _create_government_payment_entry(service_request, mode_of_payment, posting_d
             row.paid_amount = amount
             row.payment_reference = je.name
 
+    sr.payment_status = _derive_service_request_payment_status(sr)
     sr.append(
         "government_payments",
         {
@@ -788,7 +2061,10 @@ def create_sales_order_from_service_request(service_request, ignore_pending_gove
     so.tax_category = sr.tax_category
     so.selling_price_list = sr.price_list
     so.price_list_currency = frappe.db.get_value("Price List", sr.price_list, "currency")
-    so.custom_service_charge_slab = sr.service_charge_slab
+    so.custom_service_charge_slab = sr.service_charge_slab or get_effective_service_charge_slab(
+        customer=sr.customer,
+        company=sr.company,
+    )
     so.taxes_and_charges = sr.sales_taxes_and_charges_template
 
     so.custom_employee = sr.dep_emp_name or ""
@@ -881,7 +2157,10 @@ def create_sales_invoice_from_service_request(service_request, ignore_pending_go
     si.tax_category = sr.tax_category
     si.selling_price_list = sr.price_list
     si.price_list_currency = frappe.db.get_value("Price List", sr.price_list, "currency")
-    si.custom_service_charge_slab = sr.service_charge_slab
+    si.custom_service_charge_slab = sr.service_charge_slab or get_effective_service_charge_slab(
+        customer=sr.customer,
+        company=sr.company,
+    )
     si.taxes_and_charges = sr.sales_taxes_and_charges_template
 
     si.custom_employee = sr.dep_emp_name or ""
@@ -1065,6 +2344,248 @@ def hook_validate_sr_cancel_or_delete(doc, method=None):
         _cancel_linked_government_journal_entries(doc)
 
 
+def _reset_service_request_item_payment_fields(row):
+    amount = (flt(row.gov_charge) or 0) * (flt(row.qty) or 0)
+    item_status = (row.status or "").strip().lower()
+    mode = (row.payment_type or "").strip()
+
+    row.paid_amount = 0
+    row.payment_reference = ""
+    if item_status == "completed" and mode and amount <= 0:
+        row.paid_status = "No Payment"
+    else:
+        row.paid_status = "Unpaid"
+
+
+def _unlink_service_request_links_for_journal(journal_entry):
+    """Detach a JE from Service Requests so JE cancel can proceed safely."""
+    if not journal_entry:
+        return []
+
+    touched = set()
+
+    payment_rows = frappe.get_all(
+        "Service Request Government Payment",
+        filters={"journal_entry": journal_entry},
+        fields=["name", "parent"],
+        limit_page_length=5000,
+    )
+    for row in payment_rows:
+        touched.add(row.parent)
+
+    item_rows = frappe.get_all(
+        "Service Request Item",
+        filters={"payment_reference": journal_entry},
+        fields=["name", "parent"],
+        limit_page_length=5000,
+    )
+    for row in item_rows:
+        touched.add(row.parent)
+
+    for sr_name in sorted(touched):
+        sr = frappe.get_doc("Service Request", sr_name)
+
+        for row in sr.get("work_details") or []:
+            if (row.payment_reference or "") == journal_entry:
+                _reset_service_request_item_payment_fields(row)
+
+        remaining = []
+        for row in sr.get("government_payments") or []:
+            if (row.journal_entry or "") == journal_entry:
+                continue
+            remaining.append(row)
+        sr.set("government_payments", remaining)
+
+        sr.payment_status = _derive_service_request_payment_status(sr)
+        if sr.docstatus == 1:
+            sr.flags.ignore_validate_update_after_submit = True
+        sr.save(ignore_permissions=True)
+
+    return sorted(touched)
+
+
+@frappe.whitelist()
+def get_service_requests_linked_to_journal(journal_entry):
+    """Return linked Service Requests for a given Journal Entry."""
+    if not journal_entry:
+        return {"service_requests": [], "count": 0}
+
+    linked = set()
+
+    payment_rows = frappe.get_all(
+        "Service Request Government Payment",
+        filters={"journal_entry": journal_entry},
+        fields=["parent"],
+        limit_page_length=5000,
+    )
+    for row in payment_rows:
+        if row.parent:
+            linked.add(row.parent)
+
+    item_rows = frappe.get_all(
+        "Service Request Item",
+        filters={"payment_reference": journal_entry},
+        fields=["parent"],
+        limit_page_length=5000,
+    )
+    for row in item_rows:
+        if row.parent:
+            linked.add(row.parent)
+
+    service_requests = sorted(linked)
+    return {"service_requests": service_requests, "count": len(service_requests)}
+
+
+@frappe.whitelist()
+def ensure_journal_entry_unlink_warning_client_script():
+    """Create/update JE cancel warning client script in DB for immediate effect."""
+    script_name = "JE Cancel SR Unlink Warning"
+    script_body = """
+frappe.ui.form.on("Journal Entry", {
+    before_cancel(frm) {
+        if (frm.__sr_unlink_confirmed) {
+            return;
+        }
+
+        frappe.validated = false;
+
+        frappe.call({
+            method: "service_workorder.api.get_service_requests_linked_to_journal",
+            args: { journal_entry: frm.doc.name },
+        }).then((r) => {
+            const data = r.message || {};
+            const serviceRequests = data.service_requests || [];
+
+            const proceed = () => {
+                frm.__sr_unlink_confirmed = true;
+                frm.save("Cancel");
+            };
+
+            if (!serviceRequests.length) {
+                proceed();
+                return;
+            }
+
+            const list = serviceRequests
+                .map((sr) => `<li>${frappe.utils.escape_html(sr)}</li>`)
+                .join("");
+            const message = __(
+                "Canceling Journal Entry <b>{0}</b> will unlink government payment from these Service Request(s):<br><ul>{1}</ul><br>Do you want to continue?",
+                [frappe.utils.escape_html(frm.doc.name), list]
+            );
+
+            frappe.confirm(message, proceed);
+        });
+    },
+});
+""".strip()
+
+    if frappe.db.exists("Client Script", script_name):
+        doc = frappe.get_doc("Client Script", script_name)
+        doc.dt = "Journal Entry"
+        doc.view = "Form"
+        doc.enabled = 1
+        doc.script = script_body
+        doc.save(ignore_permissions=True)
+        return {"updated": True, "name": doc.name}
+
+    doc = frappe.new_doc("Client Script")
+    doc.dt = "Journal Entry"
+    doc.view = "Form"
+    doc.enabled = 1
+    doc.script_type = "Client"
+    doc.module = "Ag Docs"
+    doc.name = script_name
+    doc.script = script_body
+    doc.insert(ignore_permissions=True)
+    return {"updated": True, "name": doc.name}
+
+
+@frappe.whitelist()
+def backfill_government_journal_line_remarks(journal_entry=None):
+    """Backfill line remarks for existing government-payment JEs."""
+    filters = {}
+    if journal_entry:
+        filters["name"] = journal_entry
+    else:
+        filters["user_remark"] = ("like", "Bulk government charges reconciliation%")
+
+    je_names = frappe.get_all(
+        "Journal Entry",
+        filters=filters,
+        pluck="name",
+        limit_page_length=5000,
+    )
+
+    updated = []
+    for je_name in je_names:
+        srs = set()
+        for row in frappe.get_all(
+            "Service Request Government Payment",
+            filters={"journal_entry": je_name},
+            fields=["parent"],
+            limit_page_length=5000,
+        ):
+            if row.parent:
+                srs.add(row.parent)
+
+        for row in frappe.get_all(
+            "Service Request Reconciliation Log Item",
+            filters={"journal_entry": je_name},
+            fields=["service_request"],
+            limit_page_length=5000,
+        ):
+            if row.service_request:
+                srs.add(row.service_request)
+
+        if not srs:
+            continue
+
+        line_note = _("SR {0}").format(", ".join(sorted(srs)))
+        detail_rows = frappe.get_all(
+            "Journal Entry Account",
+            filters={"parent": je_name},
+            fields=["name", "user_remark"],
+            limit_page_length=5000,
+        )
+        row_updates = 0
+        for d in detail_rows:
+            if (d.user_remark or "").strip():
+                continue
+            frappe.db.set_value(
+                "Journal Entry Account",
+                d.name,
+                "user_remark",
+                line_note,
+                update_modified=False,
+            )
+            row_updates += 1
+
+        if row_updates:
+            current = frappe.db.get_value("Journal Entry", je_name, "user_remark") or ""
+            if "SR " not in current:
+                frappe.db.set_value(
+                    "Journal Entry",
+                    je_name,
+                    "user_remark",
+                    f"{current} | {line_note}" if current else line_note,
+                    update_modified=False,
+                )
+            updated.append({"journal_entry": je_name, "rows_updated": row_updates})
+
+    frappe.db.commit()
+    return {"updated_count": len(updated), "updated": updated}
+
+
+def hook_unlink_sr_on_journal_entry_cancel(doc, method=None):
+    """Allow JE cancellation without cancelling SR by unlinking SR references first."""
+    if not _is_target_site():
+        return
+    if (doc.doctype or "") != "Journal Entry":
+        return
+    _unlink_service_request_links_for_journal(doc.name)
+
+
 @frappe.whitelist()
 def apply_demo_site_service_request_customizations():
     if not _is_target_site():
@@ -1080,7 +2601,7 @@ def apply_demo_site_service_request_customizations():
                     "fieldname": "paid_status",
                     "label": "Paid Status",
                     "fieldtype": "Select",
-                    "options": "Unpaid\nPaid",
+                    "options": "Unpaid\nPaid\nNo Payment",
                     "default": "Unpaid",
                     "insert_after": "payment_type",
                     "read_only": 1,

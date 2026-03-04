@@ -9,6 +9,7 @@
   "slab_name",
   "company",
   "enabled",
+  "is_default",
   "table_fxxp"
  ],
  "fields": [
@@ -29,6 +30,12 @@
    "fieldname": "enabled",
    "fieldtype": "Check",
    "label": "Enabled"
+  },
+  {
+   "default": "0",
+   "fieldname": "is_default",
+   "fieldtype": "Check",
+   "label": "Default Slab"
   },
   {
    "fieldname": "table_fxxp",
